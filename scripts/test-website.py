@@ -294,6 +294,16 @@ class WebsiteLinkAuditChecks(unittest.TestCase):
 class WebsiteSearchChecks(unittest.TestCase):
     """Use authored pages and temporary fixtures to check the publishing boundary."""
 
+    def test_alternate_relation_tokens_reach_reciprocity_checks(self):
+        for relations in ("ALTERNATE", "stylesheet AlTeRnAtE"):
+            with self.subTest(relations=relations), tempfile.TemporaryDirectory() as directory:
+                page = VERIFY.HtmlReferences()
+                page.feed(f'<html lang="en"><head><link rel="{relations}" hreflang="fr" '
+                          'href="https://rea.tools/fr/"></head></html>')
+                site = Path(directory).resolve()
+                _, errors = VERIFY.check_search_metadata(site, {site / "index.html": page})
+                self.assertIn("index.html: nonreciprocal or nonindexable hreflang: https://rea.tools/fr/", errors)
+
     def test_sitemap_tracks_added_moved_removed_and_nonindexable_pages(self):
         with tempfile.TemporaryDirectory() as directory:
             site = Path(directory)
@@ -584,6 +594,16 @@ class WebsiteMaintenanceChecks(unittest.TestCase):
                 with self.subTest(message=message):
                     self.assertIn(f"{page.relative_to(site).as_posix()}: {message}", diagnostics)
 
+    def test_invalid_paths_do_not_hide_other_missing_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "website").mkdir()
+            (root / "website/guide.md").write_text("[bad](a%00b) [missing](other.md)")
+            errors = VERIFY.check_repository_links(root)
+            self.assertEqual(len(errors), 2)
+            self.assertIn("invalid URL 'a%00b'", errors[0])
+            self.assertIn("missing repository target: other.md", errors[1])
+
     def test_repository_fragments_use_rendered_headings_and_html_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -648,6 +668,20 @@ class WebsiteMaintenanceChecks(unittest.TestCase):
                 f"{source}: missing Markdown fragment: ../docs/guide.md#example-heading",
                 f"{source}: missing Markdown fragment: ../docs/guide.md#example-id",
             ])
+
+    def test_fragment_check_parses_each_target_once_per_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "website").mkdir()
+            (root / "website/guide.md").write_text("[A](../doc.md#a) [B](../doc.md#b)")
+            target = root / "doc.md"
+            target.write_text("# A\n# B\n")
+            with patch.object(VERIFY, "markdown_ids", wraps=VERIFY.markdown_ids) as parse:
+                self.assertEqual(VERIFY.check_repository_links(root), [])
+                parse.assert_called_once_with(target.resolve())
+            target.write_text("# A\n")
+            error, = VERIFY.check_repository_links(root)
+            self.assertIn("missing Markdown fragment: ../doc.md#b", error)
 
     def test_repository_links_keep_combining_marks_in_markdown_fragments(self):
         with tempfile.TemporaryDirectory() as directory:
