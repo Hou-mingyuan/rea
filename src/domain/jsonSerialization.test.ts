@@ -62,15 +62,55 @@ describe("streamed JSON representation", () => {
     expect(bounded).toBeLessThan(exact);
   });
 
-  it("keeps bounded scalar sizes aligned with the first JSON part", () => {
+  it("stops measuring before reading members beyond an exhausted byte budget", () => {
+    const value = {
+      rows: [{ label: "雪😀", skipped: undefined }, { label: "second" }],
+      get later() {
+        throw new Error("unexpected read past budget");
+      },
+    };
+    const budget = Buffer.byteLength('{"rows":[{"label":"雪😀"}]');
+    expect(jsonByteLength(value, budget)).toBeGreaterThan(budget);
+    expect(() => jsonByteLength(value)).toThrow("unexpected read past budget");
+  });
+
+  it("counts punctuation, escapes and repeated subtrees at the exact cutoff", () => {
+    const shared = {
+      ['名"']: ["雪😀", "\u0000", "\ud800", -0, 1e21],
+      omit: undefined,
+    };
+    const value = [shared, {}, [], { nested: shared }];
+    const text = JSON.stringify(value);
+    const bytes = Buffer.byteLength(text);
+    expect(jsonTextCodeUnits(value)).toBe(text.length);
+    for (let budget = 0; budget < bytes; budget++) {
+      const measured = jsonByteLength(value, budget);
+      expect(measured).toBeGreaterThan(budget);
+      expect(measured).toBeLessThanOrEqual(bytes);
+    }
+    expect(jsonByteLength(value, bytes)).toBe(bytes);
+  });
+
+  it("rejects cycles and invalid array members during measurement", () => {
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    for (const measure of [jsonByteLength, jsonTextCodeUnits]) {
+      expect(() => measure(cycle)).toThrow("circular reference");
+      expect(() => measure([undefined])).toThrow("ordinary JSON values");
+    }
+  });
+
+  it("sizes scalars and bounded UTF-8 output across the string chunk boundary", () => {
     for (const value of [null, true, -0, 1e21, "é😀\n", "\0".repeat(8192)]) {
-      expect(jsonByteLength(value, 0)).toBe(
-        Buffer.byteLength(JSON.stringify(value)),
-      );
+      const json = JSON.stringify(value);
+      expect(jsonByteLength(value, 0)).toBe(Buffer.byteLength(json));
+      expect(jsonTextCodeUnits(value)).toBe(json.length);
     }
     const long = "x".repeat(8191) + "😀";
+    const json = JSON.stringify(long);
     expect(jsonByteLength(long, 0)).toBe(1);
-    expect(jsonByteLength(long)).toBe(Buffer.byteLength(JSON.stringify(long)));
+    expect(jsonByteLength(long)).toBe(Buffer.byteLength(json));
+    expect(jsonTextCodeUnits(long)).toBe(json.length);
   });
 
   it("preserves surrogate pairs across string and buffer boundaries", () => {

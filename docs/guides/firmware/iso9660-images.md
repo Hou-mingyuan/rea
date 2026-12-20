@@ -2,9 +2,17 @@
 
 `inspect-artifact` and `extract-artifact` read ISO 9660 (ECMA-119) disc
 images, such as installer, recovery, and appliance `.iso` files, on every
-host. The image is recognized by the `CD001` volume descriptor at sector 16
-(byte 32769), regardless of filename. REA reads the local bytes without
+host. The first volume descriptor starts at sector 16 (byte offset 32768).
+Its type occupies one byte. REA checks for the `CD001` identifier at byte
+offset 32769 regardless of filename. It reads the local bytes without
 mounting the image, calling a host tool, or executing anything in it.
+
+If the file ends immediately after `CD001`, REA recognizes ISO 9660 even
+without the descriptor version byte. `inspect-artifact --json` reports
+`unsupported_target` with `details.failure_kind` set to `truncated` and
+`details.field` set to `volume_descriptor`. The reported offset of 32774
+marks the end of the file. Retrieve a complete image before inspecting
+volume facts.
 
 The same reader serves CLI and MCP. The root is an archive with unknown
 executable architecture. `open_binary` reports `format: "iso9660"`, also for
@@ -91,6 +99,20 @@ the image reports `pe`.
 A multi-extent file whose extents are adjacent is read as one range. Separated
 extents are streamed in directory record order for hashing and extraction.
 For a separated file, `source_location` covers the first extent only.
+
+A shorter `source_location.length` than `declared_size` can therefore
+occur with complete coverage. For example, two copies of the same file
+can each have a 2,048-byte section followed by a nine-byte section.
+
+| `format_metadata.extent_layout` | `source_location.length` | `declared_size` |
+| ------------------------------- | ------------------------ | --------------- |
+| `contiguous`                    | 2057                     | 2057            |
+| `fragmented`                    | 2048                     | 2057            |
+
+To verify the fragmented member's hash, use the full 2,057-byte file
+from `rea extract-artifact disc.iso --json`. Reading 2,057 consecutive
+bytes from the first extent's offset would pick up nine bytes from the
+gap and miss the second section.
 
 An interleaved file (non-zero file unit size or gap) is listed with
 `hash_status: "unavailable"`. Its `source_location` covers only the first
